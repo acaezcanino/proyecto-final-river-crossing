@@ -1,3 +1,4 @@
+import threading
 from simulation.passenger import Passenger
 
 def test_resident_creation():
@@ -22,3 +23,8 @@ def test_passenger_arrival(capsys):
     assert captured.out.strip() == (
         "Passenger 1 (resident) has arrived."
     )
+
+def test_passenger_has_thread():
+    passenger = Passenger(1, "resident")
+
+    assert isinstance(passenger.thread, threading.Thread)
