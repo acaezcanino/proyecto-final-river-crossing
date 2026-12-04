@@ -9,4 +9,6 @@ class Logger:
     def log_event(self, message):
         with self.lock:
             timestamp = datetime.now().strftime("%H:%M:%S")
-            print(f"[{timestamp}] {message}")
+            thread_name = threading.current_thread().name
+
+            print(f"[{timestamp}] [{thread_name}] {message}")
