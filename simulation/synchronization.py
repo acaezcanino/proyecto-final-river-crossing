@@ -7,6 +7,9 @@ class Dock:
         # Shared logger (received from main.py)
         self.logger = logger
 
+        # Controls access to shared waiting counters
+        self.mutex = threading.Semaphore(1)
+
         # Shared resource: how many passengers are waiting at the dock
         self.tourists_waiting = 0
         self.residents_waiting = 0
