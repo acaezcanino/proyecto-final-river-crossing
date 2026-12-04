@@ -1,16 +1,18 @@
+
 class Boat:
     def __init__(self):
         self.capacity = 4
-        self.passengers = []
+        self.crossing_count = 0
 
-    def board(self, passenger_id, group):
-        if len(self.passengers) >= self.capacity:
-            raise ValueError("The boat is already full.")
-        
-        self.passengers.append({
-            "passenger_id": passenger_id,
-            "group": group
-        })
+    def cross(self, passengers):
+        """Transport exactly four passengers across the river."""
+        if len(passengers) != self.capacity:
+            raise ValueError("The boat requires exactly 4 passengers!")
 
-    def reset(self):
-        self.passengers.clear()
+        self.crossing_count += 1
+
+        print(
+            f"Boat is crossing the river with: {', '.join(passengers)}"
+        )
+
+        print(f"Crossing #{self.crossing_count} completed.")
