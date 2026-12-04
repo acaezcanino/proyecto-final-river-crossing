@@ -1,13 +1,11 @@
 import threading
 import time
 
-from simulation.logger import log
-
 
 class Dock:
-    def __init__(self, board_time=0.2):
-        # Mutual exclusion: protects the counters (Semaphore(1) = mutex)
-        self.mutex = threading.Semaphore(1)
+    def __init__(self, logger, board_time=0.2):
+        # Shared logger (received from main.py)
+        self.logger = logger
 
         # Shared resource: how many passengers are waiting at the dock
         self.tourists_waiting = 0
@@ -51,7 +49,7 @@ class Dock:
             my_sem.release(4)
             mine = 0
             is_captain = True
-            log(f"Completed the group: 4 {kind}s -> is the CAPTAIN")
+            self.logger.log_event(f"Completed the group: 4 {kind}s -> is the CAPTAIN")
 
         elif mine == 2 and others >= 2:              # Case B: 2 + 2
             my_sem.release(2)
@@ -59,7 +57,7 @@ class Dock:
             others -= 2
             mine = 0
             is_captain = True
-            log("Completed the group: 2 Tourists + 2 Residents -> is the CAPTAIN")
+            self.logger.log_event("Completed the group: 2 Tourists + 2 Residents -> is the CAPTAIN")
 
         # Save the updated counters back into the dock
         if kind == "Tourist":
@@ -68,7 +66,7 @@ class Dock:
             self.residents_waiting, self.tourists_waiting = mine, others
 
         if not is_captain:
-            log(f"Waits at the dock (tourists={self.tourists_waiting}, "
+            self.logger.log_event(f"Waits at the dock (tourists={self.tourists_waiting}, "
                 f"residents={self.residents_waiting})")
             self.mutex.release()                     # leave the critical section
 
@@ -86,7 +84,7 @@ class Dock:
         with self.boat_lock:
             self.current_boat.append(name)
             seats = len(self.current_boat)
-        log(f"Boards the boat ({seats}/4)")
+        self.logger.log_event(f"Boards the boat ({seats}/4)")
 
     def wait_all_aboard(self):
         """Barrier: wait until all 4 passengers have boarded."""
