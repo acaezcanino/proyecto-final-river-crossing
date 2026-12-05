@@ -1,18 +1,29 @@
-
 import pytest
 from simulation.boat import Boat
+from simulation.logger import Logger
+
+
+def create_boat():
+    """Create a Boat with its Logger dependency."""
+    logger = Logger()
+    return Boat(logger)
 
 
 def test_boat_creation():
-    boat = Boat()
+    boat = create_boat()
 
     assert boat.capacity == 4
     assert boat.crossing_count == 0
 
 
 def test_boat_crossing():
-    boat = Boat()
-    passengers = ["P1", "P2", "P3", "P4"]
+    boat = create_boat()
+    passengers = [
+        "Resident-1",
+        "Resident-2",
+        "Tourist-1",
+        "Tourist-2"
+    ]
 
     boat.cross(passengers)
 
@@ -20,24 +31,48 @@ def test_boat_crossing():
 
 
 def test_boat_rejects_incomplete_group():
-    boat = Boat()
-    passengers = ["P1", "P2", "P3"]
+    boat = create_boat()
+    passengers = ["Resident-1", "Resident-2", "Resident-3"]
 
     with pytest.raises(ValueError):
         boat.cross(passengers)
 
 
 def test_boat_rejects_oversized_group():
-    boat = Boat()
-    passengers = ["P1", "P2", "P3", "P4", "P5"]
+    boat = create_boat()
+    passengers = [
+        "Resident-1",
+        "Resident-2",
+        "Resident-3",
+        "Resident-4",
+        "Resident-5"
+    ]
+
+    with pytest.raises(ValueError):
+        boat.cross(passengers)
+
+
+def test_boat_rejects_invalid_composition():
+    boat = create_boat()
+    passengers = [
+        "Tourist-1",
+        "Tourist-2",
+        "Tourist-3",
+        "Resident-1"
+    ]
 
     with pytest.raises(ValueError):
         boat.cross(passengers)
 
 
 def test_multiple_crossings():
-    boat = Boat()
-    passengers = ["P1", "P2", "P3", "P4"]
+    boat = create_boat()
+    passengers = [
+        "Tourist-1",
+        "Tourist-2",
+        "Resident-1",
+        "Resident-2"
+    ]
 
     boat.cross(passengers)
     boat.cross(passengers)
