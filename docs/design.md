@@ -216,3 +216,324 @@ Las pruebas en `tests/test_synchronization.py` comprueban el comportamiento de `
 | `test_three_residents_one_tourist` | 3 residentes + 1 turista **no** forman bote |
 
 Las 5 pruebas pasan.
+---
+
+## 4. Diseño de clases
+
+### 4.1 Estructura del proyecto
+
+```
+proyecto-final-river-crossing/
+├── main.py                     # Punto de entrada: crea los objetos y los hilos
+├── simulation/
+│   ├── __init__.py
+│   ├── synchronization.py      # Clase Dock (el muelle, monitor)
+│   ├── passenger.py            # Clase Passenger (cada pasajero es un hilo)
+│   ├── boat.py                 # Clase Boat (el cruce y el conteo de viajes)
+│   └── logger.py               # Clase Logger (registro seguro para hilos)
+├── tests/
+│   ├── test_synchronization.py
+│   ├── test_boat.py
+│   ├── test_logger.py
+│   └── test_passenger.py
+├── docs/
+│   └── design.md
+├── README.md
+└── requirements.txt
+```
+
+### 4.2 Relación entre componentes
+
+```
+main.py
+  ├── crea 1 Logger, 1 Boat y 1 Dock (compartidos)
+  └── crea 12 Passenger (6 turistas y 6 residentes) y los arranca
+
+Passenger (hilo) ──usa──▶ Dock     llegar, abordar, esperar en la barrera
+                 ──usa──▶ Boat     solo el capitán: cruzar el río
+                 ──usa──▶ Logger   registrar cada evento
+Dock y Boat ─────usan──▶ Logger
+```
+
+Todos los pasajeros reciben **los mismos** objetos `Dock`, `Boat` y `Logger`. Así comparten el muelle, el bote y la salida.
+
+### 4.3 Clase `Dock` (`synchronization.py`)
+
+Es el muelle y el recurso compartido principal. Funciona como **monitor**: guarda los datos compartidos junto con los mecanismos que los protegen.
+
+| Atributo | Tipo | Propósito |
+|---|---|---|
+| `logger` | `Logger` | Registrador compartido |
+| `mutex` | `Semaphore(1)` | Protege los contadores |
+| `tourists_waiting`, `residents_waiting` | `int` | Pasajeros esperando en el muelle |
+| `tourist_sem`, `resident_sem` | `Semaphore(0)` | "Portones" que controlan quién aborda |
+| `barrier` | `Barrier(4)` | Espera a que los 4 aborden |
+| `boat_lock` | `Lock` | Protege la lista `current_boat` |
+| `current_boat` | `list` | Nombres de los pasajeros del bote que se está llenando |
+| `board_time` | `float` | Tiempo que tarda cada pasajero en abordar |
+
+| Método | Qué hace |
+|---|---|
+| `arrive(kind)` | Cuenta al pasajero y revisa si se forma un bote. Devuelve `True` si es el capitán. |
+| `board(kind, name)` | Espera en el semáforo de su grupo y se añade a `current_boat`. |
+| `wait_all_aboard()` | Espera en la barrera. |
+| `take_passenger_list()` | Solo el capitán: copia y vacía la lista del bote. |
+| `release()` | Solo el capitán: suelta el mutex. |
+
+### 4.4 Clase `Passenger` (`passenger.py`)
+
+Cada objeto `Passenger` representa un pasajero que se ejecuta en su **propio hilo**.
+
+| Atributo | Propósito |
+|---|---|
+| `passenger_id` | Número del pasajero (1, 2, 3…) |
+| `group` | `"Tourist"` o `"Resident"` |
+| `dock`, `boat`, `logger` | Referencias a los objetos compartidos |
+| `thread` | El hilo (`threading.Thread`) que ejecuta `run()`. Su nombre tiene la forma `Resident-3` o `Tourist-1` |
+
+| Método | Qué hace |
+|---|---|
+| `run()` | El ciclo de vida del pasajero (ver abajo). Es lo que ejecuta el hilo. |
+| `start()` | Arranca el hilo. |
+| `join()` | Espera a que el hilo termine. |
+
+`Passenger` **contiene** un hilo en vez de heredar de `threading.Thread`. El nombre del hilo aparece en cada línea del registro y `Boat.cross()` lo usa para contar cuántos turistas hay en el bote.
+
+**Ciclo de vida en `run()`:**
+
+1. Registra que llegó al muelle.
+2. Llama `dock.arrive(group)` para contarse y saber si es el capitán.
+3. Llama `dock.board(group, nombre)`: espera permiso y aborda.
+4. Llama `dock.wait_all_aboard()`: espera a que los 4 hayan abordado.
+5. **Solo el capitán:** toma la lista de pasajeros (`take_passenger_list()`), cruza con `boat.cross()` y suelta el mutex con `dock.release()`.
+
+El paso 5 usa `try / finally`: el capitán suelta el mutex **aunque `cross()` lance un error**. Sin esto, un error dejaría el mutex tomado para siempre y todos los demás pasajeros quedarían bloqueados (deadlock).
+
+### 4.5 Clase `Boat` (`boat.py`)
+
+Representa el bote y se encarga del **cruce**.
+
+| Atributo | Propósito |
+|---|---|
+| `capacity` | Capacidad del bote: 4 pasajeros |
+| `crossing_count` | Cantidad de cruces completados |
+| `logger` | Registrador compartido |
+
+| Método | Qué hace |
+|---|---|
+| `cross(passengers)` | Lo llama el capitán. Verifica que haya exactamente 4 pasajeros y que la combinación sea válida (4 turistas, 4 residentes o 2 + 2); si no, lanza `ValueError`. Luego suma 1 a `crossing_count` y registra el cruce. |
+
+`cross()` cuenta los turistas por el nombre de cada pasajero (los que empiezan con `"Tourist"`) y calcula los residentes como el resto.
+
+Esta verificación es una **segunda capa de seguridad**: el algoritmo del `Dock` ya impide que se forme un 3 + 1, y `Boat` lo comprueba otra vez antes de cada cruce. Si alguna vez llegara una combinación inválida, el programa lo reportaría con un error en vez de cruzar.
+
+`Boat` no necesita un candado propio: solo el capitán llama `cross()`, y en ese momento retiene el mutex del muelle, así que nunca hay dos capitanes cruzando a la vez.
+
+### 4.6 Clase `Logger` (`logger.py`)
+
+Registra los eventos de la simulación. Tiene su **propio** `Lock`, para que dos hilos no escriban al mismo tiempo y las líneas no se mezclen.
+
+| Método | Qué hace |
+|---|---|
+| `log_event(message)` | Toma su candado, obtiene la hora y el nombre del hilo actual, escribe `[hora] [hilo] mensaje` y suelta el candado |
+
+Ejemplo de salida:
+
+```
+[21:27:03] [Resident-3] Boards the boat (2/4)
+```
+
+Incluir el nombre del hilo permite ver en el registro **qué pasajero** hizo cada acción, lo que evidencia la ejecución concurrente.
+
+El `Logger` usa su propio candado y **no** el mutex del muelle. Si usara el mismo mutex, el capitán (que retiene el mutex mientras cruza) se bloquearía a sí mismo al intentar escribir: un **deadlock**.
+
+### 4.7 `main.py`
+
+1. Valida que `NUM_TOURISTS` y `NUM_RESIDENTS` sean pares y que su suma sea múltiplo de 4.
+2. Crea un `Logger`, un `Boat` y un `Dock` compartidos.
+3. Crea los pasajeros y los **mezcla** (`random.shuffle`) para que lleguen en orden aleatorio.
+4. Arranca cada hilo con una pausa aleatoria entre llegadas.
+5. Espera a que todos terminen con `join()`.
+6. Muestra la cantidad de cruces y de pasajeros que cruzaron.
+
+**¿Por qué arrancar todos antes de hacer `join()`?** Para que los 12 hilos estén vivos al mismo tiempo y compitan en el muelle. Si se hiciera `start()` y `join()` con cada pasajero uno por uno, el primero esperaría para siempre por un grupo que nunca se forma (deadlock), y no habría concurrencia.
+
+### 4.8 ¿Por qué usar clases?
+
+| Clase | Instancias | Justificación |
+|---|---|---|
+| `Passenger` | 12 (una por hilo) | Es una plantilla: cada pasajero tiene sus propios datos (`passenger_id`, `group`). |
+| `Dock` | 1 en la simulación (una nueva en cada prueba) | Agrupa el estado compartido con su sincronización (monitor). Las pruebas crean un muelle nuevo cada vez. |
+| `Boat` | 1 | Agrupa el conteo de cruces con la lógica del cruce. |
+| `Logger` | 1 | Un solo registrador compartido, con su propio candado. |
+
+Usar objetos compartidos en vez de variables globales evita errores al importar variables entre módulos y hace claro qué es compartido.
+
+### 4.9 Hilos del programa
+
+| Hilo | Cantidad | Rol |
+|---|---|---|
+| `Tourist-1` … `Tourist-6` | 6 | Pasajeros |
+| `Resident-1` … `Resident-6` | 6 | Pasajeros |
+| Hilo principal (`main.py`) | 1 | Crea y arranca los pasajeros, y espera con `join()` a que terminen |
+
+En total: **12 hilos de pasajeros** más el hilo principal, por encima del mínimo de 5 que pide el proyecto.
+
+---
+
+## 5. Cumplimiento de los requisitos
+
+| # | Requisito del profesor | Cómo se cumple |
+|---|---|---|
+| 1 | Uso de múltiples hilos (mínimo 5 entidades concurrentes) | 12 hilos de pasajeros (6 turistas y 6 residentes), cada uno con su propio `threading.Thread`, además del hilo principal. |
+| 2 | Al menos un recurso compartido | El objeto `Dock` (contadores `tourists_waiting` y `residents_waiting`, y la lista `current_boat`), el objeto `Boat` (`crossing_count`) y la salida del `Logger`. Todos los pasajeros comparten los mismos objetos. |
+| 3 | Mecanismos de sincronización | `mutex` (`Semaphore(1)`) para los contadores; semáforos `tourist_sem` y `resident_sem` para controlar quién aborda; `Barrier(4)` para esperar a los 4 pasajeros; `Lock` en `current_boat` y en el `Logger`. La clase `Dock` funciona como monitor. |
+| 4 | Comunicación entre hilos o procesos | El capitán le avisa a los pasajeros que pueden abordar mediante `release()` en los semáforos. Los pasajeros escriben su nombre en `current_boat` y el capitán lo lee con `take_passenger_list()`. |
+| 5 | Evidencia visual o mediante registros (logs) | El `Logger` muestra cada evento con la hora y el nombre del hilo (por ejemplo `[Tourist-3]`). Ver la sección 7. |
+| 6 | Documentación técnica | Este documento (`docs/design.md`) y el `README.md`. |
+
+---
+
+## 6. Pruebas
+
+Las pruebas se ejecutan desde la carpeta principal del proyecto con:
+
+```bash
+python -m pytest -v
+```
+
+### 6.1 Pruebas del muelle (`tests/test_synchronization.py`)
+
+Prueban `Dock.arrive()` llamándolo en un orden fijo, sin hilos, para que el resultado sea siempre el mismo.
+
+| Prueba | Qué comprueba | Resultado |
+|---|---|---|
+| `test_four_tourists` | 4 turistas forman un bote; el 4to es el capitán | ✅ Pasa |
+| `test_four_residents` | 4 residentes forman un bote; el 4to es el capitán | ✅ Pasa |
+| `test_two_plus_two` | 2 turistas + 2 residentes forman un bote | ✅ Pasa |
+| `test_three_tourists_one_resident` | 3 turistas + 1 residente **no** forman bote | ✅ Pasa |
+| `test_three_residents_one_tourist` | 3 residentes + 1 turista **no** forman bote | ✅ Pasa |
+
+### 6.2 Pruebas del bote, los pasajeros y el registrador
+
+| Archivo | Qué comprueba | Resultado |
+|---|---|---|
+| `tests/test_boat.py` (6 pruebas) | Creación del bote (capacidad 4, 0 cruces); un cruce válido 2 + 2; que rechaza grupos de 3 y de 5 con `ValueError`; que rechaza la combinación 3 + 1 con `ValueError`; que `crossing_count` aumenta con cada cruce | ✅ Pasan |
+| `tests/test_passenger.py` (7 pruebas) | Creación de turistas y residentes; que cada pasajero tiene un hilo con nombre como `Resident-1`; que al llegar registra su llegada y llama `dock.arrive()`; que el capitán toma la lista, cruza y suelta el mutex; que un pasajero que no es capitán no hace ninguna de esas tres cosas | ✅ Pasan |
+| `tests/test_logger.py` (4 pruebas) | Que el `Logger` tiene su propio candado; el formato `[hora] [hilo] mensaje`; que muestra el nombre del hilo correcto; que 20 hilos escribiendo a la vez producen 20 líneas completas | ✅ Pasan |
+
+Las pruebas de `Passenger` usan `MagicMock` para reemplazar el muelle, el bote y el registrador por objetos falsos. Así se prueba la lógica del pasajero por separado, sin que el hilo se quede esperando por un grupo completo.
+
+En total, el proyecto tiene **22 pruebas** y todas pasan.
+
+### 6.3 Prueba de la simulación completa
+
+Se ejecutó `python main.py` varias veces. En cada ejecución, el orden de llegada fue distinto, todos los pasajeros cruzaron (12 de 12), se completaron 3 cruces y nunca se formó un bote inválido.
+
+### 6.4 ¿Siempre cruzan todos?
+
+Sí, siempre que la cantidad de turistas y de residentes sea par y la suma sea múltiplo de 4:
+
+- Cada bote saca un número **par** de cada grupo (4 + 0, 0 + 4 o 2 + 2), así que la cantidad que espera de cada grupo se mantiene par.
+- Al final, cada grupo tiene menos de 4 esperando (el 4to siempre forma un bote) y un número par, o sea, **0 o 2**.
+- Si ambos grupos tuvieran 2, el último en llegar habría formado un bote 2 + 2. Si solo uno tuviera 2, el total sería 2, que no es múltiplo de 4.
+- Por lo tanto, ambos grupos terminan en **0**: todos cruzan.
+
+Esto se verificó además simulando la lógica de `arrive()` con **todas** las órdenes de llegada posibles para configuraciones válidas de hasta 12 turistas y 12 residentes (3,175,562 órdenes), sin ninguna falla.
+
+---
+
+## 7. Ejemplo del registro (logs)
+
+Fragmento real de una ejecución con 6 turistas y 6 residentes:
+
+```
+[21:46:01] [MainThread] Starting the River Crossing simulation: 6 tourists, 6 residents.
+[21:46:01] [Tourist-2] Passenger 2 (Tourist) has arrived.
+[21:46:01] [Tourist-2] Waits at the dock (tourists=1, residents=0)
+[21:46:01] [Tourist-6] Passenger 6 (Tourist) has arrived.
+[21:46:01] [Tourist-6] Waits at the dock (tourists=2, residents=0)
+[21:46:01] [Resident-4] Passenger 4 (Resident) has arrived.
+[21:46:01] [Resident-4] Waits at the dock (tourists=2, residents=1)
+[21:46:02] [Tourist-5] Passenger 5 (Tourist) has arrived.
+[21:46:02] [Tourist-5] Waits at the dock (tourists=3, residents=1)
+[21:46:02] [Tourist-3] Passenger 3 (Tourist) has arrived.
+[21:46:02] [Tourist-3] Completed the group: 4 Tourists -> is the CAPTAIN
+[21:46:02] [Tourist-5] Boards the boat (1/4)
+[21:46:02] [Tourist-6] Boards the boat (2/4)
+[21:46:02] [Tourist-3] Boards the boat (3/4)
+[21:46:02] [Tourist-2] Boards the boat (4/4)
+[21:46:02] [Tourist-3] Boat is crossing with: Tourist-5, Tourist-6, Tourist-3, Tourist-2
+[21:46:02] [Tourist-3] Crossing #1 completed.
+[21:46:02] [Resident-5] Passenger 5 (Resident) has arrived.
+[21:46:02] [Resident-5] Waits at the dock (tourists=0, residents=2)
+[21:46:02] [Tourist-4] Passenger 4 (Tourist) has arrived.
+[21:46:02] [Tourist-4] Waits at the dock (tourists=1, residents=2)
+[21:46:03] [Resident-2] Passenger 2 (Resident) has arrived.
+[21:46:03] [Resident-2] Waits at the dock (tourists=1, residents=3)
+[21:46:03] [Resident-1] Passenger 1 (Resident) has arrived.
+[21:46:03] [Resident-1] Completed the group: 4 Residents -> is the CAPTAIN
+[21:46:03] [Resident-1] Boards the boat (1/4)
+[21:46:03] [Resident-4] Boards the boat (2/4)
+[21:46:03] [Resident-2] Boards the boat (3/4)
+[21:46:03] [Resident-5] Boards the boat (4/4)
+[21:46:03] [Resident-1] Boat is crossing with: Resident-1, Resident-4, Resident-2, Resident-5
+[21:46:03] [Resident-1] Crossing #2 completed.
+[21:46:03] [Tourist-1] Passenger 1 (Tourist) has arrived.
+[21:46:03] [Tourist-1] Waits at the dock (tourists=2, residents=0)
+[21:46:04] [Resident-3] Passenger 3 (Resident) has arrived.
+[21:46:04] [Resident-3] Waits at the dock (tourists=2, residents=1)
+[21:46:04] [Resident-6] Passenger 6 (Resident) has arrived.
+[21:46:04] [Resident-6] Completed the group: 2 Tourists + 2 Residents -> is the CAPTAIN
+[21:46:04] [Tourist-4] Boards the boat (1/4)
+[21:46:04] [Tourist-1] Boards the boat (2/4)
+[21:46:04] [Resident-3] Boards the boat (3/4)
+[21:46:04] [Resident-6] Boards the boat (4/4)
+[21:46:04] [Resident-6] Boat is crossing with: Tourist-4, Tourist-1, Resident-3, Resident-6
+[21:46:04] [Resident-6] Crossing #3 completed.
+[21:46:04] [MainThread] Simulation completed.
+[21:46:04] [MainThread] Total successful crossings: 3
+[21:46:04] [MainThread] Passengers who crossed: 12 of 12
+```
+
+### 7.1 Qué muestra este registro
+
+| Observación | Concepto que demuestra |
+|---|---|
+| Los pasajeros llegan en un orden aleatorio (`Tourist-2`, `Tourist-6`, `Resident-4`…) | Concurrencia: cada hilo avanza por su cuenta |
+| Se formaron los 3 tipos de bote: 4 turistas (cruce #1), 4 residentes (cruce #2) y 2 + 2 (cruce #3) | El algoritmo maneja todas las combinaciones válidas |
+| A las 21:46:02 había 3 turistas y 1 residente esperando, y no salió ningún bote | La combinación prohibida 3 + 1 nunca se forma |
+| A las 21:46:03 había 1 turista y 3 residentes esperando, y tampoco salió bote | Lo mismo en la dirección contraria |
+| El capitán (`Tourist-3`, `Resident-1`, `Resident-6`) es siempre el pasajero que completó el grupo | Un solo capitán por bote |
+| El capitán cruza solo después del mensaje `Boards the boat (4/4)` | La barrera espera a los 4 pasajeros |
+| El orden de abordaje no es igual al orden de llegada | El sistema operativo decide qué hilo corre primero |
+| Ningún pasajero nuevo se cuenta mientras un bote está abordando | El capitán retiene el mutex hasta cruzar |
+| Al final: 3 cruces y 12 de 12 pasajeros | Ningún pasajero se perdió ni cruzó dos veces |
+
+Como el orden de llegada es aleatorio, cada ejecución produce un registro distinto, pero las reglas siempre se cumplen.
+
+---
+
+## 8. Ejecución y conclusión
+
+### 8.1 Requisitos
+
+- Python 3.9 o más reciente (se usa `Semaphore.release(n)`).
+- `pytest` para las pruebas: `pip install pytest`.
+
+### 8.2 Cómo ejecutarlo
+
+Desde la carpeta principal del proyecto:
+
+```bash
+python main.py            # ejecutar la simulación
+python -m pytest -v       # ejecutar las pruebas
+```
+
+La cantidad de turistas y residentes se cambia en `NUM_TOURISTS` y `NUM_RESIDENTS`, al principio de `main.py`. Ambos números deben ser pares y su suma múltiplo de 4; si no, el programa muestra un error y no arranca.
+
+### 8.3 Conclusión
+
+Este proyecto implementa el problema River Crossing con hilos de Python. Cada pasajero es un hilo independiente que llega en un momento aleatorio, y la clase `Dock` coordina a todos mediante un mutex, dos semáforos y una barrera. El detalle clave de la solución es que el capitán retiene el mutex hasta que su bote cruza, lo que impide que los botes se mezclen.
+
+Las pruebas y los registros muestran que el programa siempre cumple las reglas: los botes salen con exactamente 4 pasajeros, solo en combinaciones válidas, con un solo capitán, y todos los pasajeros cruzan. El proyecto demuestra en la práctica los conceptos del curso: hilos, concurrencia, recursos compartidos, condiciones de carrera, exclusión mutua, semáforos, barreras, monitores y comunicación entre hilos.
