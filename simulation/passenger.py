@@ -17,9 +17,7 @@ class Passenger:
 
     def run(self):
         # 1. Passenger arrives
-        self.logger.log_event(
-            f"Passenger {self.passenger_id} ({self.group}) has arrived."
-        )
+        self.logger.log_event("Arrived at the dock.")
 
         # 2. Register at the dock and determine captain status
         is_captain = self.dock.arrive(self.group)
